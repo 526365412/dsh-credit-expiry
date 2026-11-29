@@ -20,7 +20,7 @@ const ROOT = join(HERE, '..');
 const CLIENT = readFileSync(join(ROOT, 'lib', 'client.js'), 'utf8');
 const HOST = readFileSync(join(ROOT, 'lib', 'index.js'), 'utf8');
 
-const { summarizeUsage, apply, normalizeTrae } = await import(pathToFileURL(join(ROOT, 'lib', 'index.js')).href);
+const { summarizeUsage, apply, normalizeTrae, normalizeQoder } = await import(pathToFileURL(join(ROOT, 'lib', 'index.js')).href);
 
 function bodyOf(src, name) {
   const at = src.indexOf('function ' + name + '(');
@@ -1114,4 +1114,91 @@ test('v0.16.1 修复：DSH 删除密钥不复写、syncDsh 开关控制、未装
     process.env.DSH_HOME = prevHome;
     await rm(temp, { recursive: true, force: true });
   }
+});
+
+test('normalizeQoder：个人资源包（addon）不套用套餐刷新日（planExpiresAtMs），订阅配额仅算 base', () => {
+  const planExp = Date.now() + 86400000;
+  // 场景 1：订阅基础配额 300/300 已耗尽，仅剩 520 个人资源包（addon），明天刷新套餐配额
+  const norm = normalizeQoder({
+    status: 'signed-in',
+    accountName: 'tester',
+    credits: {
+      total: 520,
+      packages: [
+        { packageName: 'base', remain: 0, size: 300 },
+        { packageName: 'addon', remain: 520, size: 1400 }
+      ],
+      expiringSoon: 0,
+      planExpiresAtMs: planExp
+    }
+  });
+  assert.equal(norm.total, 520);
+  const basePack = norm.packages.find((p) => p.name === '基础积分');
+  const addonPack = norm.packages.find((p) => p.name === '加油包积分');
+  assert.equal(basePack.remain, 0);
+  assert.equal(basePack.expiresAtMs, planExp, '基础订阅配额沿用套餐刷新/到期日');
+  assert.equal(addonPack.remain, 520);
+  assert.equal(addonPack.expiresAtMs, null, '个人资源包无独立到期日时不套用套餐刷新日，避免误报临期');
+  assert.deepEqual(norm.subscription, {
+    cycle: 'plan',
+    label: 'Qoder 订阅',
+    remain: 0,
+    size: 300,
+    resetAtMs: null,
+    expiresAtMs: planExp
+  });
+
+  // 场景 2：上游若返回具体包的 expiresAtMs，应原样保留
+  const addonExp = Date.now() + 30 * 86400000;
+  const withExplicit = normalizeQoder({
+    status: 'signed-in',
+    credits: {
+      total: 100,
+      packages: [{ packageName: 'addon', remain: 100, size: 100, expiresAtMs: addonExp }],
+      planExpiresAtMs: planExp
+    }
+  });
+  assert.equal(withExplicit.packages[0].expiresAtMs, addonExp, '显式传入的包到期日应保留');
+  assert.equal(withExplicit.subscription, null, '仅有 addon 且无 base 时不应虚构订阅配额');
+
+  // 场景 3：接入本地签到批次（FIFO 先进先出）推算个人资源包真实到期日
+  const DAY = 24 * 60 * 60 * 1000;
+  const now = Date.now();
+  const batches = [10, 11, 12, 13, 14, 15].map((daysAgo) => ({
+    atMs: now - daysAgo * DAY,
+    validityDays: 30,
+    amount: 100
+  }));
+  const withBatches = normalizeQoder({
+    status: 'signed-in',
+    accountName: 'tester',
+    credits: {
+      total: 250,
+      packages: [
+        { packageName: 'base', remain: 0, size: 300 },
+        { packageName: 'addon', remain: 250, size: 600 }
+      ],
+      planExpiresAtMs: planExp
+    }
+  }, batches);
+  const rebuilt = withBatches.packages.filter((p) => p.name.startsWith('获赠资源包'));
+  assert.equal(rebuilt.length, 3, '250 积分应按 FIFO 落在最新 3 批（50 + 100 + 100）');
+  assert.equal(rebuilt[0].remain, 50);
+  assert.equal(rebuilt[1].remain, 100);
+  assert.equal(rebuilt[2].remain, 100);
+  assert.ok(rebuilt[0].expiresAtMs < rebuilt[1].expiresAtMs && rebuilt[1].expiresAtMs < rebuilt[2].expiresAtMs);
+
+  // 场景 4：客户端 subscriptionRows & ComposerPill 优化守卫
+  const subBody = bodyOf(CLIENT, 'subscriptionRows');
+  assert.match(subBody, /qdUseTotal\s*=\s*\(!qs\s*\|\|\s*!\(qs\.remain\s*>\s*0\)\)\s*&&\s*qd\.total\s*>\s*0/, 'Qoder 基础配额用尽时应切到加油包总余额');
+  assert.match(subBody, /expMs:\s*qdUseTotal\s*\?\s*qdSt\.nearest/, '切到总余额时不拿套餐刷新日充当临期到期日');
+  const pillBody = bodyOf(CLIENT, 'ComposerPill');
+  assert.match(pillBody, /将要过期的积分 · /, '速览红字提示改成更易懂的「将要过期的积分」');
+  assert.match(pillBody, /burndown\(usage\)/, '速览底部使用 burndown(usage) 读取近 7 日日均消耗');
+  assert.match(pillBody, /soonestRemain/, '速览平台行显示最近一批实际要过期的积分而非平台总余额');
+  assert.match(pillBody, /firstWasteAmount/, '速览优先提示显示最近那一批实际过期的积分数');
+  assert.equal(pillBody.includes('Dot({ color: dotColor'), false, '移除行内按钮与速览标题前的小红点');
+  const miniBody = bodyOf(CLIENT, 'MiniEntry');
+  assert.match(miniBody, /focus\.firstRemain/, '侧栏焦点卡显示最近一批实际要过期的积分数');
+  assert.match(miniBody, /b\.firstRemain/, '侧栏近期到期行显示最近一批实际要过期的积分数');
 });
