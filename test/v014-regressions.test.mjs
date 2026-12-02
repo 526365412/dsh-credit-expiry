@@ -78,10 +78,11 @@ test('侧栏卡片：支持积分/额度切换、平台过滤总计、mini.rows 
   const mini = bodyOf(CLIENT, 'MiniEntry');
   assert.match(mini, /miniQuotaItems/, 'MiniEntry 应支持额度视图');
   assert.match(mini, /switchMode\('quotas'/, '应能切换到额度页签');
-  assert.match(mini, /prefs\.platforms\[i\.platform\] !== false/, '侧栏总计与到期项需按平台开关过滤');
+  assert.match(mini, /isCardVisible\(prefs, i\.platform\)/, '侧栏总计与到期项需按平台开关过滤');
   assert.match(mini, /setFocusIdx\(/, '焦点提醒卡应支持左右翻页切换');
   assert.match(mini, /renderSoonRows\(extraSoon\)/, 'mini.rows > 1 时应渲染更多近期到期行');
-  assert.match(mini, /wb\.checkin|wbUnchecked/, '侧栏应展示签到状态提醒');
+  assert.match(mini, /checkinRows\(/, '侧栏应展示签到状态提醒');
+  assert.match(mini, /dailyTaskRows\(/, '侧栏应带上 WorkBuddy 的每日任务');
 });
 
 test('图表、日历、会话与订阅页签优化均在场', () => {
@@ -99,7 +100,10 @@ test('图表、日历、会话与订阅页签优化均在场', () => {
 
   const sub = bodyOf(CLIENT, 'SubscriptionOverview');
   assert.match(sub, /quotaGlanceRows\(subscriptionRows\(data\)\)/, '订阅页签遵循区块开关');
-  assert.match(sub, /t\('魔粒'\)/, '魔搭余额显示魔粒单位');
+  /* 单位现在跟着行一起走（subscriptionRows 的 unit 字段），卡片、速览、悬浮
+     提示读同一处，不再各自按平台 id 猜一次。 */
+  assert.match(bodyOf(CLIENT, 'subscriptionRows'), /unit:\s*t\('魔粒'\)/, '魔搭行带魔粒单位');
+  assert.match(sub, /r\.unit/, '卡片与速览读行上的单位');
   assert.match(sub, /isAlarm/, '区分快到期与即将刷新样式');
 });
 
@@ -1190,8 +1194,13 @@ test('normalizeQoder：个人资源包（addon）不套用套餐刷新日（plan
 
   // 场景 4：客户端 subscriptionRows & ComposerPill 优化守卫
   const subBody = bodyOf(CLIENT, 'subscriptionRows');
-  assert.match(subBody, /qdUseTotal\s*=\s*\(!qs\s*\|\|\s*!\(qs\.remain\s*>\s*0\)\)\s*&&\s*qd\.total\s*>\s*0/, 'Qoder 基础配额用尽时应切到加油包总余额');
-  assert.match(subBody, /expMs:\s*qdUseTotal\s*\?\s*qdSt\.nearest/, '切到总余额时不拿套餐刷新日充当临期到期日');
+  /* v0.17.0：不再在「周期额度 / 全部余额」之间二选一，大字恒为全部余额，
+     周期额度降为卡片脚注（r.cycle）。这里守的是那条不变式：
+     total 取平台总额，Qoder 的临期日只按批次（qdSt）算，不套套餐刷新日。 */
+  assert.match(subBody, /total:\s*qdTotal/, 'Qoder 大字应是含加油包的全部余额');
+  assert.match(subBody, /expMs:\s*qdSt\.nearest/, '临期日只按批次算，不拿套餐刷新日顶替');
+  assert.match(subBody, /cycleRemain:\s*\(qs && qs\.remain > 0\) \? qs\.remain : null/,
+    '用尽的套餐配额不再作为周期额度脚注');
   const pillBody = bodyOf(CLIENT, 'ComposerPill');
   assert.match(pillBody, /将要过期的积分 · /, '速览红字提示改成更易懂的「将要过期的积分」');
   assert.match(pillBody, /burndown\(usage\)/, '速览底部使用 burndown(usage) 读取近 7 日日均消耗');

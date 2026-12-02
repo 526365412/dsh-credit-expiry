@@ -130,12 +130,16 @@ test('PanelView 四个分区都在场，区块没有被分区改版弄丢', () =
     assert.ok(b.includes(name + '(') || b.includes('h(' + name), name + ' 在分区改版后丢了');
   });
   /* 额度明细归「订阅与额度」页签：总览只留需要处理的那几行，杜绝对同一份
-     数据在两处各画一遍。豆包 / Codex / 魔搭的额度构成卡也搬到这里。 */
-  const sub = bodyOf('SubscriptionOverview');
+     数据在两处各画一遍。豆包 / Codex / 魔搭现在就是卡片区里的普通一张卡，
+     展开就是额度构成——不再有卡片区下面的第二块。 */
+  const detail = bodyOf('renderQuotaDetailBox');
+  const grid = bodyOf('SubscriptionOverview');
   ['DoubaoQuota', 'CodexQuota', 'ModelScopeQuota'].forEach(function (name) {
-    assert.ok(sub.includes(name + '(') || sub.includes('h(' + name), name + ' 应属于订阅与额度页签');
+    assert.ok(detail.includes(name + '(') || detail.includes('h(' + name),
+      name + ' 是平台卡的展开态，应挂在 renderQuotaDetailBox');
   });
-  assert.doesNotMatch(b, /DoubaoQuota|CodexQuota|ModelScopeQuota/, '总览不许再复制额度明细');
+  assert.match(grid, /cardOrder\.forEach/, '豆包/Codex/魔搭和其他平台一样走 cardOrder 卡片区');
+  assert.doesNotMatch(grid, /额度构成：这些额度的余额怎么来的/, '卡片区下面不再有第二块额度构成');
 });
 
 test('DoubaoQuota 把订阅与赠送分成两组显示，套餐积分有兜底名', () => {

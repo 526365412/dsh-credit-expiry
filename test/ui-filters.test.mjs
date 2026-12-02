@@ -50,15 +50,21 @@ test('取数：筛选要宽窗口，宿主按 prov/sess 放宽截断且夹上限
   assert.match(clamp, /Math\.max|Math\.min/, 'clampLimit 必须夹上下限');
 });
 
-test('偏好演进：密度与日历图层各有默认值、兜底与独立键', () => {
+test('偏好演进：密度与平台开关统一写入口', () => {
   assert.match(CLIENT, /density:\s*'comfort'/, 'DEFAULT_PREFS 必须有密度默认值');
   assert.match(bodyOf(CLIENT, 'clonePrefs'), /density/, 'clonePrefs 必须兜底 density');
-  assert.match(CLIENT, /cal:\s*\{ wb: true/, 'DEFAULT_PREFS 必须有日历图层开关');
-  assert.match(bodyOf(CLIENT, 'clonePrefs'), /cal/, 'clonePrefs 必须兜底 cal');
+  /* v0.17.0：一个平台只有一个开关。日历图层、侧栏 platforms、卡片 cardHidden
+     必须由同一次写入决定，否则在任意一处关掉豆包，它的积分还在合计里、
+     订阅卡还在、日历上还有点。 */
   const cal = bodyOf(CLIENT, 'ExpiryCalendar');
-  assert.match(cal, /PREFS\.cal/, '日历只看自己的图层开关');
-  assert.doesNotMatch(cal, /PREFS\.platforms/, '日历不许复用侧栏 platforms 开关');
-  assert.match(bodyOf(CLIENT, 'setPref'), /cal/, 'setPref 要能写 cal 图层');
+  assert.match(cal, /isCardVisible\(PREFS/, '日历图层跟随统一的平台开关');
+  assert.doesNotMatch(cal, /PREFS\.cal/, '日历不许再保留第二套图层开关');
+  const setPlatformOn = bodyOf(CLIENT, 'setPlatformOn');
+  ['platforms', 'cardHidden', 'cal', 'SECTION_PLATFORM_GATE'].forEach(function (k) {
+    assert.match(setPlatformOn, new RegExp(k), '一次写入要覆盖 ' + k);
+  });
+  assert.match(bodyOf(CLIENT, 'setPref'), /setPlatformOn/, 'setPref 写平台时必须走统一入口');
+  assert.match(bodyOf(CLIENT, 'isCardVisible'), /SECTION_PLATFORM_GATE/, '区块开关也是平台开关');
 });
 
 test('键盘：只认真实按键，且焦点不在面板里就不抢', () => {
