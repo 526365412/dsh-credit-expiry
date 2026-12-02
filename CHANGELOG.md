@@ -2,6 +2,21 @@
 
 版本号遵循 semver。破坏性变更会单独标注。
 
+## 0.19.2 — 2026-12-02
+
+修上一版带进来的白屏。
+
+### 修复
+
+- **点「登录」后整块面板变成「面板渲染出错 / Minified React error #310」**：
+  - 根因是把 `LoginBox` 当普通函数调用了（`LoginBox({...})`），不是 `h(LoginBox, {...})`。它内部有 6 个 hook，于是这些 hook 被算进了 `CheckinPanel` 的 hook 列表——**登录前 5 个、点开登录后 11 个**。React 靠调用顺序认 hook，数量一变就抛 #310，外层那个 error boundary 把整页换成错误提示。
+  - 改成 `h(LoginBox, {...})` 之后它是一个真正独立的组件，hooks 记在自己名下，外层数量不变。
+  - 这类问题假 React 的渲染冒烟测试抓不到：那套替身把 hook 存在数组里按序号取，压根没有「两次渲染数量必须相同」这回事。所以另加了静态检查 `test/hook-order.test.mjs`：凡是内部用了 `React.use*` 的组件，全文件不许出现 `Name({` 或 `Name(props)` 这种裸调用；另外钉住 `CheckinPanel` 的 hook 全在函数最外层（缩进 6），不在分支或循环里。
+
+### 顺带
+
+- 修完之后实测宿主侧已经通了：`/credit-expiry/api/signin` 的 read 与 qr 都 200，`/data` 里带 4 家签到状态（WorkBuddy / Trae / MiniMax 今日已领，Qoder 平台未下发活动）。
+
 ## 0.19.1 — 2026-12-02
 
 补两处读者会立刻碰到的东西。
