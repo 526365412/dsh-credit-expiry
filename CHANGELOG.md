@@ -2,6 +2,52 @@
 
 版本号遵循 semver。破坏性变更会单独标注。
 
+## 0.19.0 — 2026-12-02
+
+签到不再依赖连接插件：本插件自己实现四家的登录与签到，没装连接插件也能签。
+
+### 新增
+
+- **`lib/signin.js`：一个不依赖任何连接插件的签到引擎**（宿主侧，四家各自实现协议）。
+
+  | 平台 | 登录 | 签到端点 |
+  | --- | --- | --- |
+  | WorkBuddy | 官方 OAuth state：`POST /v2/plugin/auth/state` 拿 state，浏览器授权后轮询 `/v2/plugin/auth/token` | `POST /v2/billing/meter/checkin-activity-status` 读、`/v2/billing/meter/daily-checkin` 领 |
+  | Trae | 无自建登录（令牌由 IDE 写盘）：读 `.trae-auth.cn.json`，也支持手贴 accessToken | `POST /trae/api/v2/ug/checkin_credits/{status,claim}`，领取必须带 `x-device-id` |
+  | MiniMax | 设备码（RFC 8628）+ PKCE，自己就能登，密码不经过插件 | `GET/POST /minimax-cloud/api/v1/signin/{status,claim}`，**必须带 `timezone_id`** |
+  | Qoder | 无扫码：后台生成 PAT（`pt-`）贴进来 | `GET /sash/api/v1/me/campaigns` 找 `CLAIM_BENEFIT`，`POST .../campaigns/<id>/claim` 领 |
+
+  - **凭据优先复用连接插件的**，没有才用自己的：`workbuddy-vault/<region>/*.json`、`.trae-auth.cn.json`、`.minimaxcode-auth.json`、`.qoder-accounts.cn.json` 都是**只读**，本插件从不回写它们。自己登的那份存在 `storages/credit-expiry/signin.json`。
+  - **幂等靠上游，不靠本地猜**：四家的领取接口重复调用都回「已领」，所以本地只在「今天已确认领到」时跳过，其余一律去问上游。Trae 的 `9095`、MiniMax 的 `claim_result: 2`、Qoder 的 `409` 都归成 `already`，不是失败。
+  - **第四种状态 `noActivity`**：Qoder 今天没下发可领活动时不算漏签，面板显示「今日无可领签到」，也不计入待办数。
+
+- **每天自动签到**：宿主定时器每半小时看一次，按 `auto.hour`（默认 8 点）每天只跑一轮，四家**串行**（间隔 400ms，避免被当成脚本）。已经确认领到的跳过；出错的那家每轮都重试。凭据过期时 MiniMax 会先用 refresh token 续期一次。
+
+- **「账号与密钥」页签新增签到卡片**：四家一行一个，带状态、今日可领多少、一个「领取」按钮、一个登录入口。
+  - 未登录（橙）也算待办——那件事读者确实能做；没活动（灰）不算。
+  - 登录弹层三种形态：MiniMax 的设备码（显示 user code + 跳转）、WorkBuddy 的浏览器授权、Trae / Qoder 的贴令牌。
+  - **不假装能扫码**：Trae 的令牌由 IDE 写盘，Qoder 要后台生成 PAT，文案如实说明。
+
+- **`/credit-expiry/api/signin` 路由**：`read` / `claim` / `claim-all` / `config` / `login-start` / `login-poll` / `login-manual` / `logout` / `qr`。除 `read` 外全部要求 POST。
+
+- **授权链接画成二维码**（`lib/qr.js`，自己实现的 byte 模式编码器，版本 1–10、纠错级 M）：设备码那一步要「在另一台设备上打开」，手输 `user code` 是最容易出岔子的一环。宿主算出 SVG 的 data: URI，前端只画 `<img>`。
+  - 不引运行时依赖：`files` 里只有 `lib/`，装到别人机器上不带 `node_modules`。
+  - 正确性用本机 DSH 自带的 `qrcode` 包当基准逐模块比对（测试里才用到它，取不到就跳过）：8 个掩码 × 8 个样本全等。
+  - 这一路抓出三个真错：版本 4 起右下角内侧的对齐图案被跳过（缺角）、格式信息第二份的 7/8 格切分写反（差一个模块）、v8–v10 的分块数猜错（交织顺序全错，扫出来是乱码）。三个都不会让码「看起来不对」，只会让它扫不出。
+
+- `/data` 里带 `signin` 区块（四家状态 + 自动签到设置 + 摘要），缓存 3 分钟；领取或登录会清缓存。
+
+### 修复
+
+- **巡检条不再只认连接插件那份**：`checkinRows()` 先放引擎报的状态，连接插件那份只补引擎没有的平台。引擎带 `claimable` / `noActivity`，能分清「能领」和「平台今天没给」。
+
+### 测试
+
+- 新增 `signin-engine`（32 项）：四家协议常量与连接插件里实测过的那一份对齐（含 Qoder 的 cosy 签名、Trae 的 16 位设备号、MiniMax 的 `timezone_id`）、北京时间日界、一天只跑一次、串行不并发、三种「已领过」的判定、未登录与读不到分离、状态文档兜底与原子写、只读不改连接插件凭据、路由接线、客户端三种登录形态。
+- 新增 `signin-route`（5 项）：真把 `apply()` 挂到假 ctx 上，拿到真正的 handler 再调 —— 白名单、写动作只收 POST、未知平台不打上游、QR 只给 https 且回的是可直接用的 data: URI。
+- 新增 `qr`（5 项）：8 掩码 × 8 样本与 `qrcode` 包逐模块比对（0 差异才过）、版本 1–2 与自动升版、超长明确报错、三个定位图案都在。
+- `panel-render` 增加签到面板的四种状态与两个登录弹层的渲染冒烟。全套 203 项。
+
 ## 0.18.1 — 2026-12-02
 
 修 issue #1「Mini entry shows credit read failure on DSH 0.2.3-alpha.2」。

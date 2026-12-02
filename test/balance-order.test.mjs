@@ -113,7 +113,7 @@ test('SECTION_META 每个区块都归进四个分区之一', () => {
   assert.ok(start >= 0, 'makeSectionMeta 不见了');
   const block = SRC.slice(start, SRC.indexOf('var SECTION_META', start));
   const ids = [...block.matchAll(/\{ id: '([a-z]+)', group: '([a-z]+)'/g)];
-  assert.equal(ids.length, 15, '15 个区块都应带 group，实际 ' + ids.length);
+  assert.equal(ids.length, 16, '16 个区块都应带 group，实际 ' + ids.length);
   const groups = new Set(ids.map((m) => m[2]));
   assert.deepEqual([...groups].sort(), ['accounts', 'balances', 'overview', 'usage']);
 });

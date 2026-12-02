@@ -29,7 +29,9 @@ const SRC = RAW.replace('var exports = {};',
      ProviderList: ProviderList, SessionList: SessionList, AccountPool: AccountPool,
      CredentialLine: CredentialLine, CodexQuota: CodexQuota, ModelScopeQuota: ModelScopeQuota,
      PlatformCard: PlatformCard, BucketRow: BucketRow, byPlatform: byPlatform,
-     Track: Track, DepsNote: DepsNote, DegradedBadge: DegradedBadge
+     Track: Track, DepsNote: DepsNote, DegradedBadge: DegradedBadge,
+     CheckinPanel: CheckinPanel, LoginBox: LoginBox, checkinRows: checkinRows,
+     checkinOutstanding: checkinOutstanding, checkinText: checkinText
    };
    var exports = {};`);
 assert.notEqual(SRC, RAW, '没找到注入点');
@@ -190,6 +192,44 @@ function renderAll() {
   draw('keyManager', () => api.KeyManager());
   draw('notifyConfig', () => api.NotifyConfig({ notify: { hasUrl: false, kind: '', autoEnabled: false, autoHour: 9, warnDays: 7 }, buildText: function () { return 'x'; } }));
   draw('composerPill', () => api.ComposerPill());
+  /* 签到面板读的是 data.signin（本插件自己的引擎），所以这里给它一份和四家
+     连接插件那段不一样的假数据：一家已签、一家待领、一家没活动、一家未登录。
+     四种状态都要过一遍渲染，否则「未登录」那格只在真机上才第一次执行。 */
+  const SIGNIN_DATA = Object.assign({}, DATA, {
+    signin: {
+      checkedAtMs: now,
+      auto: { enabled: true, hour: 8, lastRunDay: '2026-12-02', lastRunAtMs: now - 3600000, lastError: null },
+      providers: [
+        { id: 'wb', label: 'WorkBuddy', status: 'ok', checkedIn: true, amount: 20, streakDays: 4, accountName: '做梦' },
+        { id: 'tr', label: 'Trae', status: 'ok', checkedIn: false, amount: 100 },
+        { id: 'mm', label: 'MiniMax Code', status: 'ok', checkedIn: true, amount: 400, cycleDone: 3, cycleTotal: 7 },
+        { id: 'qd', label: 'Qoder', status: 'ok', checkedIn: false, noActivity: true, accountName: '蒋嘉宇' }
+      ]
+    }
+  });
+  draw('checkinPanel', () => api.CheckinPanel({ data: SIGNIN_DATA, onRefresh: function () {} }));
+  draw('checkinPanelSignedOut', () => api.CheckinPanel({
+    data: Object.assign({}, DATA, {
+      /* 连接插件那一段要一起去掉：引擎说「没登录」而连接插件还有数据时，
+         面板故意保留连接插件那份（它至少知道今天签没签）。这里要测的是
+         完全没有凭据的样子。 */
+      wb: { status: 'signed-out' },
+      tr: { status: 'signed-out' },
+      mm: { status: 'signed-out' },
+      qd: { status: 'signed-out' },
+      signin: {
+        checkedAtMs: now,
+        auto: { enabled: false, hour: 8, lastRunDay: null, lastRunAtMs: null, lastError: null },
+        providers: [
+          { id: 'wb', label: 'WorkBuddy', status: 'signed-out', message: '还没有登录凭据', needsLogin: true },
+          { id: 'qd', label: 'Qoder', status: 'error', message: 'HTTP 500' }
+        ]
+      }
+    }),
+    onRefresh: function () {}
+  }));
+  draw('loginBox', () => api.LoginBox({ id: 'mm', meta: { label: 'MiniMax Code' }, onDone: function () {} }));
+  draw('loginBoxManual', () => api.LoginBox({ id: 'qd', meta: { label: 'Qoder' }, onDone: function () {} }));
   return { out, items, api };
 }
 
@@ -231,6 +271,17 @@ test('关掉豆包后：合计、账本、日历、订阅页都没有豆包', ()
   const calText = text(h.render(() => h.api.ExpiryCalendar({ buckets, items, month: new Date() })));
   assert.match(calText, /本月/, '日历仍能渲染');
   assert.ok(rows.length > 0, '订阅行仍在');
+});
+
+test('签到面板：四种状态都画出来了，且待办只数「能做的」', () => {
+  const { out } = renderAll();
+  assert.match(out.checkinPanel, /WorkBuddy/, '已签的那家要出现');
+  assert.match(out.checkinPanel, /没活动|今日无可领/, '没活动要单独说，不能说成未签');
+  assert.match(out.checkinPanel, /Trae/, '待领的要出现');
+  assert.match(out.checkinPanelSignedOut, /未登录/, '未登录要照实说');
+  assert.match(out.checkinPanelSignedOut, /读不到/, '读不到要和未登录分开说');
+  assert.match(out.loginBox, /MiniMax/, '登录弹层要认出平台');
+  assert.match(out.loginBoxManual, /Personal Access Token/, 'Qoder 要说清楚没有扫码');
 });
 
 test('豆包额度卡：赠送说到期、订阅说到刷新', () => {
