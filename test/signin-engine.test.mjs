@@ -309,3 +309,14 @@ test('client: 领取按钮只在真的能领时出现', () => {
   const body = clientSrc.slice(at, at + 9000);
   assert.match(body, /row\.state === 'pending' \? h\('button'/);
 });
+
+test('client: 自动签到的时间可以在面板上改，不用去翻设置文件', () => {
+  assert.match(clientSrc, /setAuto\(\{ hour: Number\(e\.target\.value\) \}\)/, '选时间就写进配置');
+  assert.match(clientSrc, /action=config/);
+  const at = clientSrc.indexOf("t('到点')");
+  assert.ok(at > 0, '小时选择器应在自动签到那一行');
+  /* 选项要是个真下拉，不是一段文字。 */
+  const around = clientSrc.slice(at, at + 900);
+  assert.match(around, /h\('select'/);
+  assert.match(around, /h\('option'/);
+});
