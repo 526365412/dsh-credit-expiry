@@ -181,13 +181,25 @@ test('/data 短缓存按凭证隔离、force=1 穿透、?only=wb 局部刷新、
     assert.ok(fetchCount > afterFirst);
     const afterForce = fetchCount;
 
-    // 4. 用户 A 调 ?only=wb：仅打 1 次 WorkBuddy 上游，不扇出 12 路
+    // 4. 用户 A 调 ?only=tr：仅打 1 次 Trae 上游；调 ?only=wb：并行打 wb + wbAccounts 两路
     fetchedUrls.length = 0;
-    const rOnly = await callRoute(handler, '/credit-expiry/api/data?only=wb', { headers: { cookie: 'sid=userA' } });
-    assert.equal(rOnly.status, 200);
-    assert.equal(rOnly.json.partialRefresh, 'wb');
-    assert.equal(fetchCount - afterForce, 1, '局部刷新应只请求目标平台 1 路');
-    assert.match(fetchedUrls[0], /dsh-connect-workbuddy\/usage/);
+    const rOnlyTr = await callRoute(handler, '/credit-expiry/api/data?only=tr', { headers: { cookie: 'sid=userA' } });
+    assert.equal(rOnlyTr.status, 200);
+    assert.equal(rOnlyTr.json.partialRefresh, 'tr');
+    assert.equal(fetchCount - afterForce, 1, 'Trae 局部刷新应只请求目标平台 1 路');
+    assert.match(fetchedUrls[0], /dsh-connect-trae\/usage/);
+
+    const beforeWbOnly = fetchCount;
+    fetchedUrls.length = 0;
+    const rOnlyWb = await callRoute(handler, '/credit-expiry/api/data?only=wb', { headers: { cookie: 'sid=userA' } });
+    assert.equal(rOnlyWb.status, 200);
+    assert.equal(fetchCount - beforeWbOnly, 2, 'WorkBuddy 局部刷新应并行拉取 usage 与 account-credits');
+    assert.ok(fetchedUrls.some((u) => u.includes('dsh-connect-workbuddy/usage')));
+    assert.ok(fetchedUrls.some((u) => u.includes('dsh-connect-workbuddy/account-credits')));
+
+    // 4b. 未知 ?only=xxx 返回 400
+    const rBadOnly = await callRoute(handler, '/credit-expiry/api/data?only=unknown_pool', { headers: { cookie: 'sid=userA' } });
+    assert.equal(rBadOnly.status, 400);
 
     // 5. 用户 B（不同 cookie）调 /export：绝不能读到用户 A 的 lastBundle，必须重拉
     const beforeExport = fetchCount;
@@ -433,8 +445,243 @@ test('autoCheckin: 重入防撞、error 态不硬调 claim、断网失败不锁�
 test('lifecycle: 卸载清理函数释放 20 秒启动定时器与 signin.json 0600 权限声明', () => {
   const hostSrc = readFileSync(join(ROOT, 'lib', 'index.js'), 'utf8');
   const signinSrc = readFileSync(join(ROOT, 'lib', 'signin.js'), 'utf8');
+  const clientSrc = readFileSync(join(ROOT, 'lib', 'client.js'), 'utf8');
   assert.match(hostSrc, /const signinStartupTimer = setTimeout\(/);
   assert.match(hostSrc, /clearTimeout\(signinStartupTimer\)/);
+  assert.match(hostSrc, /redirect:\s*'error'/, 'pushNotify 必须禁用 3xx 重定向防 SSRF 绕过');
   assert.match(signinSrc, /mode:\s*0o700/);
   assert.match(signinSrc, /mode:\s*0o600/);
+  assert.match(clientSrc, /mountedRef/, 'LoginBox 必须带卸载守卫防定时器泄漏');
+  assert.match(clientSrc, /pollBusyRef/, 'LoginBox 轮询必须防并发堆积');
+  assert.match(clientSrc, /new AbortController\(\)/, '前端刷新应支持 AbortController 取消旧请求');
+});
+
+/* ---------- 7. 二轮复审专项回归（v0.19.4） ---------- */
+
+test('vendors: cleanAmount 拒绝空值且支持币种符号，redactErrorText 脱敏密钥', () => {
+  assert.ok(Number.isNaN(vendorsMod.cleanAmount(null)));
+  assert.ok(Number.isNaN(vendorsMod.cleanAmount('')));
+  assert.ok(Number.isNaN(vendorsMod.cleanAmount(undefined)));
+  assert.ok(Number.isNaN(vendorsMod.cleanAmount(false)));
+  assert.equal(vendorsMod.cleanAmount('¥1,234.50'), 1234.5);
+  assert.equal(vendorsMod.cleanAmount('$99.25'), 99.25);
+  assert.equal(vendorsMod.cleanAmount('CNY 88.5'), 88.5);
+  assert.equal(vendorsMod.rfc3986Encode("a!b'c(d)e*f"), 'a%21b%27c%28d%29e%2Af');
+
+  const redacted = vendorsMod.redactErrorText('bad key sk-secret1234567890 and customSecret99', ['customSecret99']);
+  assert.equal(redacted.includes('sk-secret1234567890'), false);
+  assert.equal(redacted.includes('customSecret99'), false);
+});
+
+test('vendors: OpenRouter 无限额 Key (limit_remaining: null) 不再被误判 $0 不可用', async () => {
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    const href = String(url);
+    if (href.includes('/api/v1/credits')) {
+      return { ok: false, status: 403, json: async () => ({ error: { message: 'forbidden' } }) };
+    }
+    if (href.includes('/api/v1/auth/key')) {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ data: { limit: null, limit_remaining: null, usage: 3.45 } })
+      };
+    }
+    return { ok: false, status: 404, json: async () => null };
+  };
+  try {
+    const res = await vendorsMod.BALANCE_SOURCES.openrouter.fetchBalance({ key: 'sk-or-test-key' });
+    assert.ok(res.balance, '应返回平衡对象而不是报错');
+    assert.equal(res.balance.available, true, '无限额 Key 必须判定为 available: true');
+    assert.equal(res.balance.used, 3.45);
+    assert.match(res.balance.note, /已用 \$3\.45/);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test('vendors: Moonshot .cn 断网/401 均能回退 .ai，硅基流动 USD 备注用 $，智谱容忍 null 项', async () => {
+  const origFetch = globalThis.fetch;
+  try {
+    // Moonshot: .cn 抛网络错时自动回退 .ai
+    globalThis.fetch = async (url) => {
+      if (String(url).includes('moonshot.cn')) throw new Error('ECONNREFUSED');
+      return {
+        ok: true, status: 200,
+        text: async () => JSON.stringify({ data: { available_balance: 18.5, cash_balance: 10, voucher_balance: 8.5 } })
+      };
+    };
+    const msNet = await vendorsMod.BALANCE_SOURCES.moonshot.fetchBalance({ key: 'sk-ms-net-1' });
+    assert.equal(msNet.balance.amount, 18.5);
+    assert.equal(msNet.balance.currency, 'USD');
+
+    // Moonshot: .cn 返回 401（国际站 Key）时也继续回退 .ai
+    globalThis.fetch = async (url) => {
+      if (String(url).includes('moonshot.cn')) {
+        return { ok: false, status: 401, text: async () => JSON.stringify({ error: { message: 'Invalid auth' } }) };
+      }
+      return {
+        ok: true, status: 200,
+        text: async () => JSON.stringify({ data: { available_balance: 7.25 } })
+      };
+    };
+    const ms401 = await vendorsMod.BALANCE_SOURCES.moonshot.fetchBalance({ key: 'sk-ms-intl-2' });
+    assert.equal(ms401.balance.amount, 7.25);
+    assert.equal(ms401.balance.currency, 'USD');
+
+    // SiliconFlow .com USD: note 使用 $ 而不是 ¥
+    globalThis.fetch = async (url) => {
+      if (String(url).includes('siliconflow.cn')) {
+        return { ok: false, status: 401, text: async () => '{}' };
+      }
+      return {
+        ok: true, status: 200,
+        text: async () => JSON.stringify({ data: { totalBalance: '12.5', balance: '2.5', chargeBalance: null, status: 'normal' } })
+      };
+    };
+    const sf = await vendorsMod.BALANCE_SOURCES.siliconflow.fetchBalance({ key: 'sk-sf-usd-1' });
+    assert.equal(sf.balance.currency, 'USD');
+    assert.match(sf.balance.note, /\$2\.50/, 'USD 余额备注不得硬编码 ¥');
+
+    // Zhipu: limits 含 null 且 remaining 为 null 时走 size - used 兜底
+    globalThis.fetch = async (url) => {
+      if (String(url).includes('/quota/limit')) {
+        return {
+          ok: true, status: 200,
+          json: async () => ({
+            data: {
+              limits: [
+                null,
+                { type: 'CREDIT_LIMIT', unit: 3, number: 5, usage: 20, currentValue: 100, remaining: null, percentage: null }
+              ]
+            }
+          })
+        };
+      }
+      return { ok: false, status: 404, json: async () => null };
+    };
+    const zp = await vendorsMod.BALANCE_SOURCES.zhipu.fetchBalance({ key: 'zp-key-1' });
+    assert.equal(zp.balance.windows.length, 1);
+    assert.equal(zp.balance.windows[0].remain, 80, 'remaining 为 null 时应回退 size - used');
+    assert.equal(zp.balance.windows[0].usedPercent, 20);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test('data: 并发 ?only=wb 与 ?only=tr 不互相覆盖，且 Singleflight 合并并发全量请求', async () => {
+  const prevHome = process.env.DSH_HOME;
+  const tempHome = await mkdtemp(join(tmpdir(), 'credit-sf-'));
+  process.env.DSH_HOME = tempHome;
+  const origFetch = globalThis.fetch;
+  let wbFullCalls = 0;
+  let trVal = 100;
+  let wbVal = 200;
+  globalThis.fetch = async (url) => {
+    const href = String(url);
+    if (href.includes('dsh-connect-workbuddy/usage')) {
+      wbFullCalls += 1;
+      await new Promise((r) => setTimeout(r, 35));
+      return {
+        ok: true, status: 200, headers: { get: () => 'application/json' },
+        json: async () => ({ status: 'ok', credits: { total: wbVal } }),
+        text: async () => JSON.stringify({ status: 'ok', credits: { total: wbVal } })
+      };
+    }
+    if (href.includes('dsh-connect-trae/usage')) {
+      await new Promise((r) => setTimeout(r, 15));
+      return {
+        ok: true, status: 200, headers: { get: () => 'application/json' },
+        json: async () => ({ status: 'ok', credits: { available: trVal } }),
+        text: async () => JSON.stringify({ status: 'ok', credits: { available: trVal } })
+      };
+    }
+    return {
+      ok: true, status: 200, headers: { get: () => 'application/json' },
+      json: async () => ({ status: 'signed-out' }),
+      text: async () => JSON.stringify({ status: 'signed-out' })
+    };
+  };
+  const { ctx, getHandler, dispose } = makeCtx();
+  indexMod.apply(ctx);
+  const handler = getHandler();
+  try {
+    // 并发 3 路全量 /data：Singleflight 应合并为 1 次上游读取
+    const [a, b, c] = await Promise.all([
+      callRoute(handler, '/credit-expiry/api/data', { headers: { cookie: 'sid=sf' } }),
+      callRoute(handler, '/credit-expiry/api/data', { headers: { cookie: 'sid=sf' } }),
+      callRoute(handler, '/credit-expiry/api/data', { headers: { cookie: 'sid=sf' } })
+    ]);
+    assert.equal(a.status, 200);
+    assert.equal(b.status, 200);
+    assert.equal(c.status, 200);
+    assert.equal(wbFullCalls, 1, '并发全量 /data 应通过 Singleflight 合并为 1 次上游调用');
+
+    // 并发局部刷新 ?only=wb (慢) 与 ?only=tr (快)：两者结果必须同时保留在最终缓存里
+    wbVal = 555;
+    trVal = 666;
+    await Promise.all([
+      callRoute(handler, '/credit-expiry/api/data?only=wb', { headers: { cookie: 'sid=sf' } }),
+      callRoute(handler, '/credit-expiry/api/data?only=tr', { headers: { cookie: 'sid=sf' } })
+    ]);
+    const finalCached = await callRoute(handler, '/credit-expiry/api/data', { headers: { cookie: 'sid=sf' } });
+    assert.equal(finalCached.json.wb.total, 555, '慢完成的 wb 局部刷新必须生效');
+    assert.equal(finalCached.json.tr.total, 666, '先完成的 tr 局部刷新不得被 wb 覆盖回旧值');
+  } finally {
+    dispose();
+    globalThis.fetch = origFetch;
+    if (prevHome === undefined) delete process.env.DSH_HOME;
+    else process.env.DSH_HOME = prevHome;
+    await rm(tempHome, { recursive: true, force: true });
+  }
+});
+
+test('autoCheckin: 10/20/30 分钟三档退避完整触发，且后补登录能解除当天锁定', async () => {
+  const prevHome = process.env.DSH_HOME;
+  const tempHome = await mkdtemp(join(tmpdir(), 'credit-backoff-'));
+  process.env.DSH_HOME = tempHome;
+  const origFetch = globalThis.fetch;
+  try {
+    const st = await signinMod.loadSigninState();
+    st.accounts = { wb: { source: 'own', region: 'cn', accessToken: 'wb-tok' } };
+    const t0 = Date.UTC(2026, 11, 3, 2, 0, 0);
+
+    globalThis.fetch = async () => { throw new Error('offline'); };
+    // 第 1 次失败 -> 安排 10 分钟后重试
+    await signinMod.runAutoCheckin(st, t0);
+    assert.equal(st.auto.providers.wb.failCount, 1);
+    assert.equal(st.auto.providers.wb.nextRetryAtMs, t0 + 10 * 60 * 1000);
+    // 第 2 次失败 -> 安排 20 分钟后重试
+    const t1 = t0 + 10 * 60 * 1000;
+    await signinMod.runAutoCheckin(st, t1);
+    assert.equal(st.auto.providers.wb.failCount, 2);
+    assert.equal(st.auto.providers.wb.nextRetryAtMs, t1 + 20 * 60 * 1000);
+    // 第 3 次失败 -> 安排 30 分钟后重试（此前因 off-by-one 永远到不了 30 分钟档）
+    const t2 = t1 + 20 * 60 * 1000;
+    await signinMod.runAutoCheckin(st, t2);
+    assert.equal(st.auto.providers.wb.failCount, 3);
+    assert.equal(st.auto.providers.wb.nextRetryAtMs, t2 + 30 * 60 * 1000);
+    assert.equal(st.auto.lastRunDay, null);
+    // 第 4 次失败 -> 重试 3 次全部用尽，锁定当天
+    const t3 = t2 + 30 * 60 * 1000;
+    await signinMod.runAutoCheckin(st, t3);
+    assert.equal(st.auto.providers.wb.failCount, 4);
+    assert.equal(st.auto.providers.wb.nextRetryAtMs, null);
+    assert.equal(st.auto.lastRunDay, '2026-12-03');
+
+    // 上午稍后用户手动贴 Trae 令牌登录 -> 解除当天的 lastRunDay 锁
+    globalThis.fetch = async (url) => {
+      if (String(url).includes('checkin_credits/status')) {
+        return { ok: true, status: 200, text: async () => JSON.stringify({ enable: true, checked_in: false, credits: 10 }) };
+      }
+      return { ok: false, status: 404, text: async () => '{}' };
+    };
+    await signinMod.loginManual('tr', st, { token: 'tr-new-tok' });
+    assert.equal(st.auto.providers.tr, undefined, '新登录后应清除该平台的旧状态');
+  } finally {
+    globalThis.fetch = origFetch;
+    if (prevHome === undefined) delete process.env.DSH_HOME;
+    else process.env.DSH_HOME = prevHome;
+    await rm(tempHome, { recursive: true, force: true });
+  }
 });

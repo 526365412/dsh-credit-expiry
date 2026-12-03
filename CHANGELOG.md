@@ -2,6 +2,32 @@
 
 版本号遵循 semver。破坏性变更会单独标注。
 
+## 0.19.4 — 2026-12-03
+
+二轮代码复审收口：修完 v0.19.3 残留边界、多厂商余额解析暗坑与前端异步竞态。
+
+### 修复
+
+- **OpenRouter 无限额 Key 不再误判余额 `$0` / 不可用**（`lib/vendors.js`）：`limit_remaining: null` 过去会被 `Number(null)` 转为 `0` 并提前返回不可用；现改用严格数字解析，正确落入无限额 Key 分支并展示已用金额。
+- **全量清理 `lib/vendors.js` 的空值转 0 与展示 Bug**：
+  - `cleanAmount` 拒绝 `null` / `""` / `undefined` / `false`（返回 `NaN`），并支持剥离千分位逗号与 `¥`/`$`/`CNY`/`USD` 前缀；
+  - DeepSeek、Moonshot、SiliconFlow、Zhipu（含 `limits` 防 `null` 项与 `size - used` 兜底）、Xiaomi、Grok、Baidu 统一改为严格数字解析；
+  - SiliconFlow 国际站返回 `USD` 时备注币种改用 `$`，不再硬编码 `¥`；
+  - Moonshot 与 SiliconFlow 多域名探测加 `try/catch` 与单域名子超时，`.cn` 网络失败或超时可顺利回退 `.ai` / `.com`（同时保留 401/403 切站以支持国际站独立账号）；
+  - 火山引擎 / 百度千帆签名补齐 RFC 3986 编码（`! ' ( ) *`）与 query 参数拆分；`endpointHints` 设上限 200 条；透传上游报错文本前做 Key 片段脱敏。
+- **`/notify` SSRF 禁重定向**：`pushNotify` 的 `fetch` 加上 `redirect: 'error'`，阻断公网 Webhook 返回 302/307/308 跳转内网绕过校验。
+- **`/data` 局部刷新并发合并 + 缓存隔离 + Singleflight 去重**（`lib/index.js`）：
+  - `?only=<id>` 改为拉取完成后基于最新 `lastBundle` 做字段级合并，不再互相覆盖或给未刷新平台续 15 秒 TTL；
+  - 校验未知 `?only=xxx` 返回 400、校验 `prov`/`sess` 窗口参数、`?only=wb` 并行同步拉取 `account-credits`、`?only=keys` 先清旧报错；
+  - 全量 `/data` 增加并发去重（Singleflight），缓存过期瞬间多路并发合并为一次上游请求。
+- **自动签到退避档位与未登录解锁**（`lib/signin.js`）：
+  - 修复退避次数差 1 的问题，完整触发 10 / 20 / 30 分钟三档重试（共 3 次重试、第 4 次失败才锁定当天）；
+  - 未登录状态不再写死 `doneDay`，且面板内完成登录时主动清除该平台的跳过锁与当天锁定；退避等待期保持内存与磁盘一致；补齐 `withSigninLock` 不可重入约束注释。
+- **前端 `LoginBox` 卸载防泄漏与刷新防乱序**（`lib/client.js`）：
+  - `LoginBox` 增加 `mountedRef` 与 `pollBusyRef`，彻底杜绝关窗后 `setInterval` 泄漏与慢网轮询堆积；
+  - `loadShared` 与 `refreshPool` 增加 `AbortController` 与请求序号守卫，防止强制刷新/单平台重试时旧响应覆盖新数据，组件全部卸载时自动中止在途请求。
+- 全量测试增至 224 项。
+
 ## 0.19.3 — 2026-12-03
 
 集中修复 v0.19.x 签到引擎与宿主路由的安全边界、并发竞态和统计口径问题。
