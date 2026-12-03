@@ -60,12 +60,12 @@
       },
       "versions": [
         {
-          "version": "0.19.2",
-          "publishTimestamp": 1796198721,
+          "version": "0.19.3",
+          "publishTimestamp": 1796287437,
           "source": {
             "type": "git",
             "url": "https://github.com/526365412/dsh-credit-expiry",
-            "commit": "b553b8537f492371fbe97a8a5d5981156088e6f9"
+            "commit": "1bf37060e064bd6e6aff9d613127a15028f629c3"
           },
           "engines": {
             "dsh": ">=0.2.2-rc.1 <0.3.0-0"
