@@ -2,6 +2,16 @@
 
 版本号遵循 semver。破坏性变更会单独标注。
 
+## 0.20.0 — 2026-12-14
+
+适配 DSH 0.3.0：宿主升到 0.3.0-rc.1 之后，插件被判定不兼容、面板整块读不到数。
+
+### 修复
+
+- **`engines.dsh` 放开到 `<0.4.0-0`**（`package.json`）：0.3.0-rc.1 的启动预检会按 `engines.dsh` 拒绝不匹配的插件，旧范围 `<0.3.0-0` 把新宿主排除在外，日志里是 `Plugin dsh-credit-expiry@0.19.4 is incompatible with dsh 0.3.0-rc.1`。范围改为同时覆盖 0.2.2 与 0.3.x。
+- **路由准入交给宿主**（`lib/index.js`）：0.2.3 起 `connection.requestRejection(req)` 被 `connection.admit(facts)` 取代，0.3.0 里旧方法彻底移除，插件过去只认旧方法、取不到就 fail-closed。但直接改调 `admit` 走不通：它要经 `connection.authentication` 验登录，而 Cordis 只在**声明过**该子服务的上下文里解析它，插件作用域只声明了 `connection`，一调就抛 `cannot get property "connection.authentication" without inject`，被 handler 的 catch 变成 502 —— 每个请求都 502，面板整块读不到数。现改为 `admitRequest()` 只在旧宿主上做 `requestRejection` 复检，新宿主则完全交给 `webServer.register({ auth: 'required' })`：WebServer 在进入 handler 前就通过 `webserver/authorize` 验过，那条路径的上下文本就持有子服务。只有「连 `connection` 服务都没有」时仍 fail-closed 403。
+- **凭据记录读取兼容带标签联合**（`lib/index.js`）：`credentials.readRecord()` 现在返回 `{ kind: 'api-key', key }` 或 `{ kind: 'grant', payload }`，pi-ai 的 api_key 落在 `payload.key`。插件过去只读扁平的 `rec.access`，导致每条 pi-ai 路由都看起来「没配」，密钥同步静默失效。新增 `credentialRecordSecret()` 依次尝试 `api-key.key` → `payload.key` → `payload.access` → 旧 `access`，既有登录不丢。
+- 全量测试增至 232 项，新增 `test/dsh-0.3-compat.test.mjs`：锁住「handler 不再自己调 admit」「路由声明 `auth: 'required'`」「无 `connection` 时仍 403」「0.2.x 的 `requestRejection` 仍是权威」，以及凭据记录的两种形状与旧扁平形态回退。
 ## 0.19.4 — 2026-12-03
 
 二轮代码复审收口：修完 v0.19.3 残留边界、多厂商余额解析暗坑与前端异步竞态。

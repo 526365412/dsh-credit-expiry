@@ -60,7 +60,7 @@
       },
       "versions": [
         {
-          "version": "0.19.4",
+          "version": "0.20.0",
           "publishTimestamp": 1796290779,
           "source": {
             "type": "git",
@@ -68,7 +68,7 @@
             "commit": "32d1868ea1edb3d14f89579516e8b5cec3c75f25"
           },
           "engines": {
-            "dsh": ">=0.2.2-rc.1 <0.3.0-0"
+            "dsh": ">=0.2.2-rc.1 <0.4.0-0"
           }
         }
       ]
