@@ -73,7 +73,7 @@ async function boot(connection) {
 
 /* ---------------- connection 接缝 ---------------- */
 
-test('0.3.0：准入交给路由 auth，不再从插件作用域调 connection.admit', async () => {
+test('0.3/0.4（0.4.0-rc.2 同形 connection）：准入交给路由 auth，不调 connection.admit', async () => {
   /* 0.3.x 的 admit 要读 connection.authentication，而插件作用域只声明了
      connection，子服务解析不到就抛 cannot get property ... without inject。
      过去那一下抛错被 handler 的 catch 变成 502，面板整块读不到数。 */
@@ -237,13 +237,15 @@ test('0.3.0：api-key 记录（顶层 key）同样能读，不被 grant 分支�
 
 /* ---------------- 清单 ---------------- */
 
-test('清单 engines.dsh 覆盖 0.3.x：0.3.0-rc.1 不再被判不兼容', async () => {
+test('清单 engines.dsh 覆盖 0.3.x 与 0.4.x（含 0.4.0-rc.2 预发布版）', async () => {
   const pkg = JSON.parse(await readFile(join(ROOT, 'package.json'), 'utf8'));
   const range = pkg.engines && pkg.engines.dsh;
   assert.equal(typeof range, 'string');
   /* 宿主用 semver.satisfies(runtime, range, { includePrerelease: true }) 判定；
      这里不引 semver，直接锁住上下界，避免再次出现「升了宿主插件被禁用」。 */
   assert.equal(/<0\.3\.0-0/.test(range), false, 'engines.dsh 不能把 0.3.x 排除在外');
-  assert.equal(/<0\.4\.0/.test(range), true, 'engines.dsh 应至少覆盖到 0.4 之前');
+  assert.equal(/<0\.4\.0/.test(range), false, 'engines.dsh 不能把 0.4.x（含 0.4.0-rc.2）排除在外');
+  assert.equal(range, '>=0.2.2-rc.1 <0.5.0-0', '0.4.0-rc.2 与 0.4.x 正式版应在范围内，0.5.0 预发布在外');
   assert.equal(/>=0\.2\.2-rc\.1/.test(range), true, '仍要保留对 0.2.2 起的支持');
+  assert.equal(range.includes('<0.4.0-0'), false);
 });

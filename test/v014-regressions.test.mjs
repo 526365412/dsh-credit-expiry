@@ -927,7 +927,7 @@ test('豆包自动提醒支持 + 导出冷启动宽窗口 + 历史归档防误�
 test('v0.16.0+ 新功能：ComposerPill、ExpiryTimeline、签到巡检、折叠账本与 DSH 密钥同步控制', async () => {
   assert.match(CLIENT, /name: 'conversation\.input\.right'/, '应并入 conversation.input.right 同行工具栏');
   assert.doesNotMatch(CLIENT, /name: 'conversation\.composer\.dock'/, '微提示不应再占用单独的 composer.dock 行');
-  assert.match(CLIENT, /composerPill: true/, '默认开启输入栏行内积分提示');
+  assert.match(CLIENT, /composerPill: false/, '新装默认关闭输入栏行内积分提示（已有本地设置不变），保持输入栏干净');
   assert.match(bodyOf(CLIENT, 'ComposerPill'), /foresee\(/, '微提示优先展示即将浪费的平台');
   assert.match(bodyOf(CLIENT, 'ComposerPill'), /Styles\(\)/, '输入栏提示需自带 Styles()，避免未打开主面板时退化成原生灰框按钮');
   assert.match(bodyOf(CLIENT, 'ComposerPill'), /appearance:\s*'none'/, '输入栏提示显式重置原生按钮边框与背景');

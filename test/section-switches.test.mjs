@@ -25,12 +25,44 @@ function declaredSections() {
   return [...SRC.slice(start, end).matchAll(/id:\s*'([a-zA-Z]+)'/g)].map((m) => m[1]);
 }
 
-/** 渲染端真正会读的 id：Section 自带的 id + 显式 showSection('x')。
+/** 用花括号配对切出每个 Section({...}) 自己的参数对象，避免 240 字符窗口
+ * 往前误抓后面另一个 Section 的 id（无 id 的外层壳会因此假阳性）。 */
+function sectionObjects() {
+  const clean = SRC.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/[^\n]*$/gm, '');
+  const out = [];
+  const re = /Section\(\{/g;
+  let m;
+  while ((m = re.exec(clean))) {
+    const open = clean.indexOf('{', m.index);
+    let depth = 0;
+    for (let i = open; i < clean.length; i++) {
+      const c = clean[i];
+      if (c === '"' || c === "'" || c === '`') {
+        const q = c; i++;
+        while (i < clean.length && clean[i] !== q) { if (clean[i] === '\\') i++; i++; }
+        continue;
+      }
+      if (c === '{') depth++;
+      else if (c === '}') {
+        depth--;
+        if (depth === 0) {
+          const objText = clean.slice(open, i + 1);
+          const idMatch = objText.match(/^\{\s*id:\s*'([a-zA-Z]+)'/);
+          out.push({ text: objText, id: idMatch ? idMatch[1] : null });
+          break;
+        }
+      }
+    }
+  }
+  return out;
+}
+
+/** 渲染端真正会读的 id：Section 自己参数首位的 id + 显式 showSection('x')。
  *  还有第三种：豆包 / Codex / 魔搭的区块开关就是平台开关本身，渲染端读的是
  *  isCardVisible(id)，它在内部按 SECTION_PLATFORM_GATE 反查 sections[gate]。
  *  那也是「读了」，不能算假开关。 */
 function readSections() {
-  const viaSection = [...SRC.matchAll(/Section\(\{[\s\S]{0,240}?id:\s*'([a-zA-Z]+)'/g)].map((m) => m[1]);
+  const viaSection = sectionObjects().map((s) => s.id).filter(Boolean);
   const explicit = [...SRC.matchAll(/showSection\('([a-zA-Z]+)'\)/g)].map((m) => m[1]);
   const gateBlock = SRC.slice(SRC.indexOf('var SECTION_PLATFORM_GATE'), SRC.indexOf('var SECTION_PLATFORM_GATE') + 300);
   const viaGate = [...gateBlock.matchAll(/:\s*'([a-zA-Z]+)'/g)].map((m) => m[1]);
@@ -58,4 +90,11 @@ test('每个区块 id 在 DEFAULT_PREFS.sections 里都有默认值', () => {
   const block = SRC.slice(SRC.indexOf('var DEFAULT_PREFS = {'), SRC.indexOf('var DEFAULT_PREFS = {') + 900);
   const missing = declaredSections().filter((id) => !new RegExp('\\b' + id + ':\\s*(true|false)').test(block));
   assert.deepEqual(missing, [], '这些区块没有默认值，第一次渲染会当成关闭：' + missing.join(' / '));
+});
+
+test('Section 配对解析能抓到自身 id，无 id 外层壳不再冒领邻居开关', () => {
+  const ownIds = new Set(sectionObjects().map((s) => s.id).filter(Boolean));
+  for (const id of ['forecast', 'burndown', 'keys', 'daily', 'checkin', 'calendar']) {
+    assert.ok(ownIds.has(id), 'Section 自身参数里应有 id: \'' + id + '\'');
+  }
 });

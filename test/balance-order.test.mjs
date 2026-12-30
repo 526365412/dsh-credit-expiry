@@ -108,19 +108,19 @@ test('BALANCE_ORDER 里每个平台都要有真品牌图标，不能退化成圆
 
 /* ---------------- 0.9.0 分区界面 + 豆包订阅分组守卫 ---------------- */
 
-test('SECTION_META 每个区块都归进四个分区之一', () => {
+test('SECTION_META 每个区块都归进对应页签分组（含订阅与额度）', () => {
   const start = SRC.indexOf('function makeSectionMeta()');
   assert.ok(start >= 0, 'makeSectionMeta 不见了');
   const block = SRC.slice(start, SRC.indexOf('var SECTION_META', start));
   const ids = [...block.matchAll(/\{ id: '([a-z]+)', group: '([a-z]+)'/g)];
   assert.equal(ids.length, 16, '16 个区块都应带 group，实际 ' + ids.length);
   const groups = new Set(ids.map((m) => m[2]));
-  assert.deepEqual([...groups].sort(), ['accounts', 'balances', 'overview', 'usage']);
+  assert.deepEqual([...groups].sort(), ['accounts', 'balances', 'overview', 'subscriptions', 'usage']);
 });
 
-test('PanelView 四个分区都在场，区块没有被分区改版弄丢', () => {
+test('PanelView 五个分区都在场，区块没有被分区改版弄丢', () => {
   const b = bodyOf('PanelView');
-  ['overview', 'balances', 'usage', 'accounts'].forEach(function (g) {
+  ['overview', 'subscriptions', 'balances', 'usage', 'accounts'].forEach(function (g) {
     assert.match(b, new RegExp("shownTab === '" + g + "'"), '缺分区 ' + g);
   });
   assert.match(b, /PanelTabs\(/, 'PanelView 应渲染分区导航');
@@ -191,4 +191,3 @@ test('normalizeDoubao（宿主）读取 package 窗口并计入订阅', () => {
   assert.match(b, /kind: 'package'/);
   assert.match(b, /w\.kind === 'package' \|\| w\.kind === 'fiveHour' \|\| w\.kind === 'weekly'/, 'package 应计入订阅额度');
 });
-

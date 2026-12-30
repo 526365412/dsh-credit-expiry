@@ -320,3 +320,27 @@ test('整页与设置页都能渲染；切页签不改变 hook 数量', () => {
   assert.ok(!String(settings).startsWith('THROW:'), '设置页渲染崩了：' + String(settings).slice(0, 200));
   assert.match(String(settings), /平台显示与卡片排序/, '设置页应有平台开关区');
 });
+
+test('v0.21：forecast 与 keys 开关控制整张外层卡；MiniEntry 支持 0.4 折叠窄轨 wide=false', () => {
+  const h = makeHarness();
+  const api = h.api;
+  assert.equal(api.PREFS.mini.composerPill, false, '输入栏提示新装默认关闭');
+
+  const overviewText = () => text(h.render(() => api.PanelView({ backToConversation: () => {}, onSettings: () => {} })));
+  const onText = overviewText();
+  assert.match(onText, /要先处理/, 'forecast 开启时总览有风险卡');
+  assert.match(onText, /API 与云平台余额/, 'keys 开启时总览有 API 余额卡');
+
+  api.PREFS.sections.forecast = false;
+  assert.doesNotMatch(overviewText(), /要先处理/, 'forecast 关掉后整张风险卡（含 Alert）都隐藏');
+  api.PREFS.sections.keys = false;
+  assert.doesNotMatch(overviewText(), /API 与云平台余额/, 'keys 关掉后总览 API 余额卡也隐藏');
+
+  const compact = h.render(() => api.MiniEntry({ wide: false }));
+  assert.equal(compact && compact.type, 'button', '折叠窄轨渲染紧凑按钮而不是整张卡');
+  assert.equal(compact.props.style.width, 32, '紧凑按钮宽度适配 56px 窄轨');
+  const full = h.render(() => api.MiniEntry({ wide: true }));
+  assert.equal(full && full.type, 'div', '展开侧栏仍渲染完整积分卡');
+  assert.match(RAW, /name: 'sidebar\.panellist'/, '注册 0.4 原生全局导航行（不受底栏皮肤接管隐藏）');
+  assert.match(RAW, /function CreditPanelIcon\(/, '原生导航行有自己的图标组件');
+});

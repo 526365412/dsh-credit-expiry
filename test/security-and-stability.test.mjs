@@ -685,3 +685,72 @@ test('autoCheckin: 10/20/30 分钟三档退避完整触发，且后补登录能�
     await rm(tempHome, { recursive: true, force: true });
   }
 });
+
+test('只读 GET（/keys 与 /data）不会反向改写宿主凭据或 llm-pi-ai 模型配置', async () => {
+  const prevHome = process.env.DSH_HOME;
+  const tempHome = await mkdtemp(join(tmpdir(), 'credit-readonly-get-'));
+  process.env.DSH_HOME = tempHome;
+  const origFetch = globalThis.fetch;
+  try {
+    const dir = join(tempHome, 'storages', 'credit-expiry');
+    await mkdir(dir, { recursive: true });
+    await writeFile(join(dir, 'keys.json'), JSON.stringify({
+      schema: 1,
+      syncDsh: true,
+      accounts: [{ id: 'manual-mm', label: 'Moonshot', vendor: 'moonshot', key: 'sk-manual-readonly-123' }],
+      dismissed: [],
+      syncedTokens: [],
+      dshDetached: []
+    }), 'utf8');
+
+    globalThis.fetch = async () => ({
+      ok: false, status: 404,
+      headers: { get: () => 'application/json' },
+      json: async () => ({}),
+      text: async () => '{}'
+    });
+
+    const setCalls = [];
+    let mutateCalls = 0;
+    const credentials = {
+      resolve: async () => undefined,
+      set: async (ref, val) => { setCalls.push([ref, val]); },
+      readRecord: async () => undefined
+    };
+    const settings = {
+      describe: () => [{ ns: 'llm-pi-ai', user: { providers: {} }, value: { providers: {} }, revision: 1 }],
+      mutate: async () => { mutateCalls += 1; }
+    };
+
+    let handler = null;
+    let cleanup = null;
+    const ctx = {
+      webServer: { port: 1397, protocol: 'http', register: (s) => { handler = s.handler; return () => {}; } },
+      connection: { requestRejection: () => undefined },
+      credentials,
+      get: (name) => (name === 'credentials' ? credentials : name === 'settings' ? settings : undefined),
+      effect: (fn) => { cleanup = fn(); return typeof cleanup === 'function' ? cleanup : () => {}; },
+      slots: { contribute: () => {}, register: () => {} }
+    };
+    indexMod.apply(ctx);
+    /* 启动时的那次显式同步（allowWrite=true）会尝试写一次——清掉它的计数，
+       再验证随后的只读 GET 在 DSH 仍然没有该 key 的情况下绝不再写。 */
+    await new Promise((r) => setTimeout(r, 120));
+    setCalls.length = 0;
+    mutateCalls = 0;
+
+    const k = await callRoute(handler, '/credit-expiry/api/keys');
+    assert.equal(k.status, 200);
+    const d = await callRoute(handler, '/credit-expiry/api/data?force=1');
+    assert.equal(d.status, 200);
+    assert.deepEqual(setCalls, [], '只读 GET 不得调用 credentials.set 改写宿主凭据');
+    assert.equal(mutateCalls, 0, '只读 GET 不得 settings.mutate 改写 llm-pi-ai provider');
+
+    if (typeof cleanup === 'function') cleanup();
+  } finally {
+    globalThis.fetch = origFetch;
+    if (prevHome === undefined) delete process.env.DSH_HOME;
+    else process.env.DSH_HOME = prevHome;
+    await rm(tempHome, { recursive: true, force: true });
+  }
+});

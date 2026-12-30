@@ -97,6 +97,15 @@ test('FIFO：burn 未知（null）时不出结论，也不虚构 0', () => {
   assert.equal(out.packWaste[0], null);
 });
 
+test('FIFO：budgetDays 精确剩余天数优先于整数日历天，6 小时到期按 6 小时预算', () => {
+  /* 只剩 6 小时（0.25 天）、日均 40：只能花 10，作废 90；
+     旧的「整数天 1 天」预算会算成能花 40、只作废 60。 */
+  const sixHours = simulatePoolFifo([{ item: { remain: 100 }, days: 1, budgetDays: 0.25 }], 40);
+  assert.ok(Math.abs(sixHours.wasted - 90) < 1e-9, '按 0.25 天预算应作废 90，实际 ' + sixHours.wasted);
+  const overdue = simulatePoolFifo([{ item: { remain: 50 }, days: 0, budgetDays: 0 }], 100);
+  assert.equal(overdue.wasted, 50, '已过期批次预算 0 应全额作废');
+});
+
 test('时间线按平台分池：每个池只用自己的包和自己的日均', () => {
   const b = bodyOf('ExpiryTimeline');
   assert.match(b, /pools\.forEach/, '逐平台建一份模拟，而不是所有包混在一起');

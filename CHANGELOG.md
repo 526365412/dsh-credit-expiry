@@ -2,6 +2,38 @@
 
 版本号遵循 semver。破坏性变更会单独标注。
 
+## 0.21.0 — 2026-12-30
+
+适配 DSH 0.4.0（含 `0.4.0-rc.2`），并做了一轮围绕「积分到期别算错、开关别骗人、后台别乱写」的精简与加固。
+
+### 兼容（DSH 0.4）
+
+- **`engines.dsh` 放开到 `<0.5.0-0`**（`package.json`）：DSH `0.4.0-rc.2` 会在 bundle 加载和行预检两道门按 `engines.dsh`（`includePrerelease: true`）跳过旧上界 `<0.4.0-0`，导致整个插件静默不加载、`/credit-expiry/api/*` 返回 404。新范围 `>=0.2.2-rc.1 <0.5.0-0` 同时覆盖 0.2.2、0.3.x、0.4.x（含预发布版），不覆盖 0.5.x。
+- **接入 0.4 原生侧栏导航 `sidebar.panellist`**（`lib/client.js`）：新增 `CreditPanelIcon` 与原生导航行，和「插件 / 自动化任务」排在同一组，由宿主原生 `layout.selectPanel` 负责打开与折叠态图标展示；即使第三方皮肤（如 `dsh-claude-style` 的底栏接管模式）隐藏 `sidebar.footer.action` 卡片，也能从左侧主导航直接打开面板。
+- **`sidebar.footer.action` 底栏卡适配 0.4 `{ wide }` 参数**：56px 折叠窄轨（`wide === false`）改画 32px 紧凑时钟图标按钮（有预计浪费积分时带红点），不再把整张多行卡片塞进窄轨；展开态根节点补 `width: 100% / boxSizing`。
+
+### 计算与状态修复
+
+- **WorkBuddy 国际区消耗归池**：cost-meter 账本里的 `workbuddy-global:*` 原先被过滤掉，导致 WB 日均消耗偏低、「还能用几天」偏乐观。现通过 `poolOfLedgerProvider()` 把国际区 token / 调用 / 成本并入 `wb` 池，不新增展示池、也不碰豆包口径。本机实测 WB 日均消耗估算由约 8.46 修正为约 13.35 积分/天。
+- **FIFO 消纳预算改用精确剩余时间**：`foresee` 与 `ExpiryTimeline` 传入 `budgetDays = max(0, (exp - now) / DAY_MS)`，`simulatePoolFifo` 优先使用精确预算（未传时保留旧回退），「每天至少用多少」与滑块作废模拟同步使用同一口径。明晨到期（只剩十来小时）不再按一整天的预算误报「都能用完」，已过期批次预算为 0。
+- **局部刷新 `?only=` 状态与批次一致**：normalizer 返回 `null`（未登录）时 `sourceStatus` 标 `signed-out` 而非 `ok`；魔搭 `nokey` 与全量路径对齐；`?only=qd` 通过共用 `readQoderCheckinBatches()` 带上 `.qoder-pool` 批次；局部合并保留上次全量 `updatedAt`。
+- **开关与页签归属对齐**：`SECTION_META` 中 `doubao / codex / modelscope` 归入 `'subscriptions'` 组、`checkin` 归入 `'accounts'` 组；设置「页面区块」新增「订阅与额度」分组；总览「风险」卡外层 `Section` 补 `id: 'forecast'`，总览「API 与云平台余额」补 `id: 'keys'`；峰谷用量与月度归档跟随 `daily` 开关。
+- **平台类区块批量开关与显示同步**：设置页分组「全部开启 / 全部关闭」对豆包/Codex/魔搭改走 `setPlatformOn`，行开关状态用 `isCardVisible` 显示；`subscriptions` 页签在所有平台未接入时也常驻可进。
+
+### 精简与性能
+
+- **只读 GET 不再改写宿主配置**：`syncKeysWithDsh` 新增 `allowWrite` 参数，`GET /data`、`GET /keys` 与 `?only=keys` 只从 DSH 读取/导入密钥与状态，不再在后台轮询时调用 `credentials.set` 或 `settings.mutate` 写凭据、自动往模型列表里加 provider。新增/更新密钥或修改同步开关时仍照常同步。
+- **后台轮询更轻**：停掉三家官网 HTML/Markdown 价格页定时抓取（保留解析函数与测试）；无价内部模型别名不再拼一长串文字塞进顶部故障横幅（仍保留在模型用量数据里）；`usageMemoMap` 最多 4 条缓存。
+- **签到读取并发化 + 单飞**：`readSigninCached()` 提前与余额/账本并发启动，带 3 分钟 TTL 与共享 in-flight Promise，去掉串行网络尾延迟；失败时优先回落旧缓存。
+- **前端请求 25 秒超时与防卡死**：`loadShared` 增加 25s `AbortController` 超时，超时会释放 `busy` 并进入指数退避。删除 `StatsView.hiddenMap` 死 state，图例直接读写统一平台开关。
+- **默认与文案去噪**：输入栏行内积分提示 `composerPill` 新装默认关闭（已存浏览器设置不变）；`MonthlyArchive` 去掉误导性的绿字「无过期浪费」（只在真有记录时显示已过期数）。
+
+### 测试与文档
+
+- 修复 `session-credits.test.mjs` 写死 `2026-11-17` 超出 30 天窗口导致的 2 个日期敏感失败（`summarizeUsage` 支持可选 `nowMs` 注入）。
+- `section-switches.test.mjs` 改为花括号配对解析每个 `Section({...})` 自身的参数 id，杜绝窗口误抓邻居 `id` 的假阳性。
+- 新增/更新 0.4 `engines`、精确 `budgetDays`、`workbuddy-global` 归池、GET 不改写宿主、开关与折叠窄轨渲染等用例；全量测试 **237 项全绿**（26 个测试文件）。
+
 ## 0.20.0 — 2026-12-14
 
 适配 DSH 0.3.0：宿主升到 0.3.0-rc.1 之后，插件被判定不兼容、面板整块读不到数。

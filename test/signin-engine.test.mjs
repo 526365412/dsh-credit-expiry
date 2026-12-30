@@ -257,7 +257,9 @@ test('host: 签到路由挂上了，且只有 POST 能写', () => {
 });
 
 test('host: /data 里带上签到，且有缓存', () => {
-  assert.match(hostSrc, /payload\.signin = lastSigninCache/);
+  assert.match(hostSrc, /payload\.signin = await signinPromise/);
+  assert.match(hostSrc, /readSigninCached\(false\)/, '全量读取提前并发发起签到读取');
+  assert.match(hostSrc, /if \(!force && lastSigninCache && Date\.now\(\) - lastSigninAt <= SIGNIN_TTL_MS\)/, '走 3 分钟缓存');
   assert.match(hostSrc, /SIGNIN_TTL_MS = 3 \* 60 \* 1000/);
   assert.match(hostSrc, /lastSigninCache = null/, '领取/登录后清缓存');
 });
